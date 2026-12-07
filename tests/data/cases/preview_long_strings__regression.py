@@ -590,6 +590,51 @@ value = some_value if condition else r"Lorem ipsum dolor sit amet, consectetur a
 # If the first string already fits, split at the concatenation without parens.
 some_function_name(argument=r"Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod " r"tempor incididunt")
 
+# Regression test for https://github.com/psf/black/issues/3497.
+# Keep the parens around a long implicit concatenation used as a def parameter
+# default so it stays splittable.
+def open_file_from_long_file_path(
+    file_path = (
+        "some/really/long/file/path/because/it/has/filehash/as/part/of/path/"
+        "460e96a3b663f41a8412527424278bc60eb208ec5be1f5943e5dff2fe428a2da/"
+        "file.txt"
+    ),
+):
+    pass
+
+# Regression test for https://github.com/psf/black/issues/3409.
+# Keep the parens around a long implicit concatenation used as a comparison
+# operand so it stays splittable, but strip them when the result fits.
+def assert_on_error_message():
+    assert remove_color_code(output) == (
+        "error: not checking stubs due to mypy build errors:\n{}.pyi:2: "
+        'error: Name "f" already defined'.format(TEST_MODULE_NAME)
+    )
+    assert remove_color_code(output) != (
+        "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "f" already defined and more: {}'.format(TEST_MODULE_NAME)
+    )
+    assert remove_color_code(output) == (
+        "short "
+        "string".format(TEST_MODULE_NAME)
+    )
+    assert get_the_current_value() == (
+        "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "f" already defined and more: {}'.format(TEST_MODULE_NAME)
+    )
+    assert get_the_current_value() == (
+        "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "%s" already defined and more: %s' % (first, second)
+    )
+    assert get_the_current_value() == (
+        "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "f" already defined and more'.upper()
+    )
+    assert get_the_current_value() == (
+        "hello "
+        "world {}".format(compute_text(first_argument, second_argument))
+    )
+
 
 # output
 
@@ -1211,7 +1256,7 @@ temp_msg = (
 
 fstring = f"We have to remember to escape {braces}. Like {{these}}. But not {this}."
 
-welcome_to_programming = R"hello," R" world!"
+welcome_to_programming = r"hello, world!"
 
 fstring = (
     f"f-strings definitely make things more {difficult} than they need to be for"
@@ -1330,3 +1375,47 @@ some_function_name(
     argument=r"Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod "
     r"tempor incididunt"
 )
+
+
+# Regression test for https://github.com/psf/black/issues/3497.
+# Keep the parens around a long implicit concatenation used as a def parameter
+# default so it stays splittable.
+def open_file_from_long_file_path(
+    file_path=(
+        "some/really/long/file/path/because/it/has/filehash/as/part/of/path/"
+        "460e96a3b663f41a8412527424278bc60eb208ec5be1f5943e5dff2fe428a2da/"
+        "file.txt"
+    ),
+):
+    pass
+
+
+# Regression test for https://github.com/psf/black/issues/3409.
+# Keep the parens around a long implicit concatenation used as a comparison
+# operand so it stays splittable, but strip them when the result fits.
+def assert_on_error_message():
+    assert remove_color_code(output) == (
+        "error: not checking stubs due to mypy build errors:\n{}.pyi:2: "
+        'error: Name "f" already defined'.format(TEST_MODULE_NAME)
+    )
+    assert remove_color_code(output) != (
+        "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "f" already defined and more: {}'.format(TEST_MODULE_NAME)
+    )
+    assert remove_color_code(output) == "short string".format(TEST_MODULE_NAME)
+    assert get_the_current_value() == (
+        "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "f" already defined and more: {}'.format(TEST_MODULE_NAME)
+    )
+    assert get_the_current_value() == (
+        "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "%s" already defined and more: %s' % (first, second)
+    )
+    assert (
+        get_the_current_value()
+        == "error: not checking stubs due to mypy build errors in this module: "
+        'error: Name "f" already defined and more'.upper()
+    )
+    assert get_the_current_value() == "hello world {}".format(
+        compute_text(first_argument, second_argument)
+    )

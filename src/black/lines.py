@@ -21,6 +21,7 @@ from black.nodes import (
     is_generator,
     is_import,
     is_multiline_string,
+    is_one_element_subscript,
     is_one_sequence_between,
     is_one_tuple,
     is_tuple,
@@ -98,13 +99,14 @@ class Line:
                 if self.has_magic_trailing_comma(leaf):
                     self.magic_trailing_comma = leaf
             elif self.has_magic_trailing_comma(leaf) and not (
-                # A one-element tuple's trailing comma is syntactically required,
-                # not magic, so it must never be removed. This is normally caught
-                # by has_magic_trailing_comma, but that check misses the tuple
-                # when its opening bracket was split onto an earlier line (for
-                # example by a standalone comment inside the tuple), so verify
-                # against the tree here before dropping the comma.
-                leaf.parent is not None and is_one_tuple(leaf.parent)
+                # The trailing comma of a one-element tuple or subscript is
+                # syntactically required, not magic, so it must never be removed.
+                # This is normally caught by has_magic_trailing_comma, but that
+                # check misses it when the opening bracket was split onto an
+                # earlier line (for example by a standalone comment inside the
+                # brackets), so verify against the tree here before dropping it.
+                leaf.parent is not None
+                and (is_one_tuple(leaf.parent) or is_one_element_subscript(leaf.parent))
             ):
                 self.remove_trailing_comma()
         if not self.append_comment(leaf):
@@ -209,18 +211,6 @@ class Line:
         )
 
     @property
-    def _is_triple_quoted_string(self) -> bool:
-        """Is the line a triple quoted string?"""
-        if not self or self.leaves[0].type != token.STRING:
-            return False
-        value = self.leaves[0].value
-        if value.startswith(('"""', "'''")):
-            return True
-        if value.startswith(("r'''", 'r"""', "R'''", 'R"""')):
-            return True
-        return False
-
-    @property
     def is_docstring(self) -> bool:
         """Is the line a docstring?"""
         return bool(self) and is_docstring(self.leaves[0])
@@ -275,6 +265,9 @@ class Line:
             leaf_list = list(leaf_group_iterator)
             if len(leaf_list) == 1:
                 continue
+            if leaf_list[-1] is self.leaves[-1] and any(self.comments.values()):
+                # Joining the line would print its comments after these strings.
+                return True
             for leaf in leaf_list:
                 if self.comments_after(leaf):
                     return True
@@ -317,15 +310,21 @@ class Line:
         return False
 
     def contains_multiple_type_ignores_at_current_depth(self) -> bool:
+        # Count real brackets instead of using `leaf.bracket_depth`, which is also
+        # raised for loop variables and lambda parameters.
         count = 0
+        depth = 0
         for leaf in self.leaves:
-            if leaf.bracket_depth != 0:
-                continue
-            for comment in self.comments_after(leaf):
-                if is_type_ignore_comment(comment, mode=self.mode):
-                    count += 1
-                    if count > 1:
-                        return True
+            if leaf.type in CLOSING_BRACKETS:
+                depth -= 1
+            if depth == 0:
+                for comment in self.comments_after(leaf):
+                    if is_type_ignore_comment(comment, mode=self.mode):
+                        count += 1
+                        if count > 1:
+                            return True
+            if leaf.type in OPENING_BRACKETS:
+                depth += 1
         return False
 
     def contains_unsplittable_type_ignore(self) -> bool:
@@ -528,9 +527,14 @@ class Line:
         first = next(leaves)
         res = f"{first.prefix}{indent}{first.value}"
         res += "".join(str(leaf) for leaf in leaves)
-        comments_iter = itertools.chain.from_iterable(self.comments.values())
-        comments = [str(comment) for comment in comments_iter]
-        res += "".join(comments)
+        comments = list(itertools.chain.from_iterable(self.comments.values()))
+        if len(comments) > 1:
+            # Python only recognizes a `# type: ignore` at the start of a comment, so
+            # it has to come first when comments from several lines end up on one.
+            comments.sort(
+                key=lambda comment: not is_type_ignore_comment(comment, mode=self.mode)
+            )
+        res += "".join(str(comment) for comment in comments)
 
         return res + "\n"
 
@@ -1032,11 +1036,20 @@ class EmptyLineTracker:
             # The blank lines that terminate a `# fmt: off` region live in the
             # prefix of the `# fmt: on` comment, not in the verbatim block, so
             # capping them here would edit formatting that was opted out of.
-            if not current_line.is_fmt_pass_converted() and not (
-                first_leaf.type == STANDALONE_COMMENT
-                and contains_fmt_directive(first_leaf.value, FMT_ON)
-                and self.previous_line is not None
-                and self.previous_line.is_fmt_pass_converted()
+            # Likewise for a comment kept from the prefix of a line outside
+            # --line-ranges.
+            if (
+                not current_line.is_fmt_pass_converted()
+                and not (
+                    first_leaf.type == STANDALONE_COMMENT
+                    and contains_fmt_directive(first_leaf.value, FMT_ON)
+                    and self.previous_line is not None
+                    and self.previous_line.is_fmt_pass_converted()
+                )
+                and not (
+                    current_line.is_comment
+                    and first_leaf.line_ranges_selected is not None
+                )
             ):
                 before = min(before, max_allowed)
             first_leaf.prefix = ""
@@ -1176,6 +1189,7 @@ class EmptyLineTracker:
             and current_line.is_fmt_pass_converted(
                 first_leaf_matches=lambda leaf: leaf.value == "class"
             )
+            and current_line.leaves[0].line_ranges_selected is None
         ):
             return 2, 0
 
@@ -1184,12 +1198,21 @@ class EmptyLineTracker:
             and self.previous_line.depth == 0
             and current_line.depth == 0
             and not current_line.is_import
-            and not current_line.is_fmt_pass_converted(first_leaf_matches=is_import)
+            and not current_line.is_fmt_pass_converted()
         ):
             return 1, 0
 
         if (
-            self.previous_line.is_import
+            (
+                self.previous_line.is_import
+                or (
+                    self.previous_line.is_fmt_pass_converted(
+                        first_leaf_matches=is_import
+                    )
+                    and self.previous_line.leaves[0].line_ranges_selected is not None
+                    and not current_line.is_comment
+                )
+            )
             and not current_line.is_import
             and not current_line.is_fmt_pass_converted(first_leaf_matches=is_import)
             and depth == self.previous_line.depth
@@ -1366,8 +1389,8 @@ def append_leaves(
     # formatting pass).
     search_start: dict[int, int] = {}
     for old_leaf in leaves:
-        new_leaf = Leaf(old_leaf.type, old_leaf.value)
-        new_leaf.lineno = old_leaf.lineno
+        new_leaf = old_leaf.clone()
+        new_leaf.prefix = ""
         parent = old_leaf.parent
         if parent is not None:
             children = parent.children
@@ -1456,7 +1479,11 @@ def is_line_short_enough(line: Line, *, mode: Mode, line_str: str = "") -> bool:
 
         if is_multiline_string(leaf):
             if leaf.parent and (
-                leaf.parent.type == syms.test
+                (
+                    leaf.parent.type in {syms.test, syms.dictsetmaker}
+                    if Preview.wrap_long_dict_values_in_parens in mode
+                    else leaf.parent.type == syms.test
+                )
                 or (leaf.parent.parent and leaf.parent.parent.type == syms.dictsetmaker)
             ):
                 # Keep ternary and dictionary values parenthesized
@@ -1636,6 +1663,16 @@ def can_omit_invisible_parens(
     are too long.
     """
     line = rhs.body
+
+    # Keep type ignores on the body and closing paren on separate physical lines.
+    if any(
+        is_type_ignore_comment(comment, mode=mode)
+        for comment in line.comments_after(line.leaves[-1])
+    ) and any(
+        is_type_ignore_comment(comment, mode=mode)
+        for comment in rhs.tail.comments_after(rhs.closing_bracket)
+    ):
+        return False
 
     # Multiple type ignores must stay on separate physical lines. Keeping the
     # optional parens gives the line transformer a safe place to split them.
